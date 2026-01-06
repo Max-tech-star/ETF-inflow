@@ -1,0 +1,103 @@
+import requests
+import pandas as pd
+import os
+from datetime import datetime
+import time
+
+# Konfiguration aus Umgebungsvariablen (werden später bei GitHub gesetzt)
+TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
+CHAT_ID = os.environ.get("CHAT_ID")
+
+urls = {
+    "BTC": "https://farside.co.uk/btc/",
+    "ETH": "https://farside.co.uk/eth/",
+    "SOL": "https://farside.co.uk/sol/"
+}
+
+def get_latest_flow(ticker, url):
+    try:
+        # Farside blockt oft Standard-Anfragen, daher ein User-Agent
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
+        }
+        
+        # Tabelle auslesen
+        response = requests.get(url, headers=headers)
+        dfs = pd.read_html(response.text)
+        
+        # Meist ist die relevante Tabelle die erste oder die größte
+        df = dfs[0]
+        
+        # Wir suchen die Spalte "Total" oder die Summe
+        # Farside Tabellen ändern sich manchmal, aber meist heißt die Spalte "Total"
+        # Falls "Total" nicht exakt existiert, nehmen wir die letzte Spalte (oft die Summe)
+        target_col = [col for col in df.columns if "Total" in str(col)]
+        if target_col:
+            val_col = target_col[0]
+        else:
+            val_col = df.columns[-1]
+            
+        # Datum Spalte finden (meist die erste)
+        date_col = df.columns[0]
+        
+        # Wir nehmen die letzte Zeile, die keine NaN Werte im Datum hat (manchmal gibt es Summenzeilen am Ende)
+        # Wir filtern Zeilen, die wie ein Datum aussehen oder nehmen einfach die letzte gültige
+        df_clean = df.dropna(subset=[val_col]).tail(5) # Letzte 5 Einträge ansehen
+        
+        # Den allerletzten Eintrag nehmen (jüngstes Datum)
+        latest_row = df_clean.iloc[-1]
+        
+        date_val = latest_row[date_col]
+        flow_val = latest_row[val_col]
+        
+        return str(date_val), flow_val
+    except Exception as e:
+        print(f"Fehler bei {ticker}: {e}")
+        return "N/A", "N/A"
+
+def send_telegram_message(message):
+    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+    data = {"chat_id": CHAT_ID, "text": message}
+    requests.post(url, data=data)
+
+def main():
+    results = {}
+    latest_date_str = ""
+
+    # Daten abrufen
+    for ticker, url in urls.items():
+        date, flow = get_latest_flow(ticker, url)
+        results[ticker] = flow
+        # Wir speichern das Datum vom ersten erfolgreichen Abruf
+        if date != "N/A" and latest_date_str == "":
+            latest_date_str = date
+            
+    # Formatierung des Datums (falls nötig bereinigen)
+    # Wenn das Datum von pandas kommt, ist es oft schon ein String.
+    
+    # Nachricht zusammenbauen
+    # Formatierung der Zahlen: Pluszeichen hinzufügen, wenn positiv
+    def format_val(val):
+        try:
+            f_val = float(val)
+            if f_val > 0:
+                return f"+{f_val}"
+            return f"{f_val}"
+        except:
+            return val
+
+    msg = f"For {latest_date_str}\n"
+    msg += f"BTC ETF Inflow: {format_val(results['BTC'])}\n"
+    msg += f"ETH ETF Inflow: {format_val(results['ETH'])}\n"
+    msg += f"SOL ETF Inflow: {format_val(results['SOL'])}"
+    
+    # Senden
+    print("Sende Nachricht...")
+    print(msg)
+    if TELEGRAM_TOKEN and CHAT_ID:
+        send_telegram_message(msg)
+    else:
+        print("Keine Credentials gefunden (lokaler Test).")
+
+if __name__ == "__main__":
+    main()
